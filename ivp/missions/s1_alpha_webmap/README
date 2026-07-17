@@ -1,0 +1,25 @@
+s1_alpha_webmap
+===============
+
+A copy of the s1_alpha mission configured to use pMarineViewer's online
+web-map basemap (web_map = true) instead of the local tiff_file. The datum
+(LatOrigin/LongOrigin) is a coastal Maine location so the satellite/street
+tiles line up with the water.
+
+web_map_provider = google_satellite just means "open this mission showing the
+satellite layer" -- it is only the startup default. Press ` (backtick) in the
+viewer to flip to the street map at any time.
+
+Run:
+  ./launch.sh 10        # numeric arg = MOOS time warp
+
+In the viewer:
+  `  (backtick)   toggle satellite <-> street basemap
+  left-drag       pan the view
+  e               toggle the lower-right scale bar
+  mouse wheel     zoom
+
+Requires libcurl and network access for live tiles (cached to
+~/.moos-ivp-tilecache; previously viewed areas then work offline).
+
+See ivp/src/pMarineViewer/README-web-map.md for the full write-up.
