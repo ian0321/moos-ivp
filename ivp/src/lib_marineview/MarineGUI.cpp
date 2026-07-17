@@ -67,10 +67,6 @@ Fl_Menu_Item MarineGUI::menu_[] = {
  {"tiff_viewable=false",   0, (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)181, FL_MENU_RADIO},
  {"    Toggle Tiff View",  'b', (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)182, FL_MENU_DIVIDER},
 
- {"scale_viewable=true",   0, (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)185, FL_MENU_RADIO | FL_MENU_VALUE},
- {"scale_viewable=false",  0, (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)186, FL_MENU_RADIO},
- {"    Toggle Scale Bar",  'e', (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)187, FL_MENU_DIVIDER},
-
  {"Toggle BackView Layer (tiff/web)", '`', (Fl_Callback*)MarineGUI::cb_ToggleTiffType, (void*)-1, FL_MENU_DIVIDER},
  {"back_shade lighter", FL_CTRL+'b', (Fl_Callback*)MarineGUI::cb_BackShade,  (void*)+1, 0},
  {"back_shade darker",  FL_ALT +'b', (Fl_Callback*)MarineGUI::cb_BackShade,  (void*)-1, FL_MENU_DIVIDER},

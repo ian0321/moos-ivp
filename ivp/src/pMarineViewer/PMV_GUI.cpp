@@ -253,6 +253,19 @@ void PMV_GUI::augmentMenu()
 		 (Fl_Callback*)PMV_GUI::cb_InfoCastSetting, (void*)32,
 		 FL_MENU_DIVIDER);
 
+  // Scale bar toggle. Scoped to pMarineViewer (rather than the shared
+  // MarineGUI base menu) because drawScaleBar() only runs here, and the
+  // 'e' accelerator is already taken by Edit-Vertex in geoview.
+  m_menubar->add("BackView/scale_viewable=true", 0,
+		 (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)185,
+		 FL_MENU_RADIO|FL_MENU_VALUE);
+  m_menubar->add("BackView/scale_viewable=false", 0,
+		 (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)186,
+		 FL_MENU_RADIO);
+  m_menubar->add("BackView/    Toggle Scale Bar", 'e',
+		 (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)187,
+		 FL_MENU_DIVIDER);
+
   m_menubar->add("InfoCasting/infocast_viewable=true", 0,
 		 (Fl_Callback*)PMV_GUI::cb_InfoCastSetting, (void*)40,
 		 FL_MENU_RADIO);    
