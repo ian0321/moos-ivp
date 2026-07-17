@@ -102,6 +102,8 @@ class MarineViewer : public Fl_Gl_Window
   double getZoom() {return(m_zoom);}
   double getPanX() {return(m_vshift_x);}
   double getPanY() {return(m_vshift_y);}
+  void   setPanX(double v) {m_vshift_x = v;}
+  void   setPanY(double v) {m_vshift_y = v;}
   double getImgWidthMtrs();
   
   std::vector<std::string> getTiffFiles() const;

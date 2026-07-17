@@ -124,6 +124,17 @@ class PMV_Viewer : public MarineViewer
   int      m_rclick_ix;
   int      m_bclick_ix;
 
+  // Leaflet-style drag-to-pan. A plain left press starts a candidate
+  // drag; if the cursor moves past a small threshold the view pans with
+  // it, otherwise the press is treated as a normal left click on release.
+  bool     m_drag_pending;
+  bool     m_drag_active;
+  int      m_drag_button;
+  int      m_drag_start_x;
+  int      m_drag_start_y;
+  double   m_drag_pan_x0;
+  double   m_drag_pan_y0;
+
   std::string m_left_mouse_key;
   std::string m_right_mouse_key;
   std::vector<VarDataPair> m_var_data_pairs_all;

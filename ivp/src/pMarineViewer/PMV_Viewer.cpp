@@ -84,6 +84,14 @@ PMV_Viewer::PMV_Viewer(int x, int y, int w, int h, const char *l)
   m_rclick_ix = 0;
   m_bclick_ix = 0;
 
+  m_drag_pending = false;
+  m_drag_active  = false;
+  m_drag_button  = 0;
+  m_drag_start_x = 0;
+  m_drag_start_y = 0;
+  m_drag_pan_x0  = 0;
+  m_drag_pan_y0  = 0;
+
   m_config_complete = false;
 
   m_ledger.setHistorySize(500); // max history
@@ -221,10 +229,60 @@ int PMV_Viewer::handle(int event)
     vx = Fl::event_x();
     vy = h() - Fl::event_y();
     if(Fl_Window::handle(event) != 1) {
-      if(Fl::event_button() == FL_LEFT_MOUSE)
+      int  button = Fl::event_button();
+      bool mod    = Fl::event_state(FL_SHIFT | FL_ALT | FL_CTRL);
+      // A plain left press (no modifier) may become a drag-pan; defer the
+      // click decision to release. Modified presses (drop points, ctrl =
+      // right-click) and right presses keep firing immediately as before.
+      if((button == FL_LEFT_MOUSE) && !mod) {
+	m_drag_pending = true;
+	m_drag_active  = false;
+	m_drag_button  = button;
+	m_drag_start_x = Fl::event_x();
+	m_drag_start_y = Fl::event_y();
+	m_drag_pan_x0  = getPanX();
+	m_drag_pan_y0  = getPanY();
+      }
+      else {
+	if(button == FL_LEFT_MOUSE)
+	  handleMouse(vx, vy, "left");
+	if(button == FL_RIGHT_MOUSE)
+	  handleMouse(vx, vy, "right");
+      }
+    }
+    return(1);
+    break;
+  case FL_DRAG:
+    if(m_drag_pending) {
+      int dx = Fl::event_x() - m_drag_start_x;
+      int dy = Fl::event_y() - m_drag_start_y;
+      if(!m_drag_active && (hypot((double)dx, (double)dy) > 3)) {
+	m_drag_active  = true;
+	m_centric_view = "";  // a manual pan cancels any auto-centering
+      }
+      if(m_drag_active) {
+	double z = getZoom();
+	if(z <= 0)
+	  z = 1;
+	// dx is in view pixels; view y is bottom-up so the screen dy is
+	// negated. m_vshift is in image pixels (view = vshift * zoom).
+	setPanX(m_drag_pan_x0 + ((double)dx)  / z);
+	setPanY(m_drag_pan_y0 + ((double)-dy) / z);
+	redraw();
+      }
+    }
+    return(1);
+    break;
+  case FL_RELEASE:
+    if(m_drag_pending) {
+      // No meaningful drag => it was a click; fire it now at the press point.
+      if(!m_drag_active) {
+	vx = m_drag_start_x;
+	vy = h() - m_drag_start_y;
 	handleMouse(vx, vy, "left");
-      if(Fl::event_button() == FL_RIGHT_MOUSE)
-	handleMouse(vx, vy, "right");
+      }
+      m_drag_pending = false;
+      m_drag_active  = false;
     }
     return(1);
     break;
