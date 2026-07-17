@@ -90,11 +90,11 @@ WebTileEngine::WebTileEngine()
   m_touch_clock = 0;
   m_generation = 0;
 
-  static bool curl_inited = false;
-  if(!curl_inited) {
-    curl_global_init(CURL_GLOBAL_DEFAULT);
-    curl_inited = true;
-  }
+  // curl_global_init() is not thread-safe and must run exactly once
+  // before any easy handle is used. call_once guarantees that even if
+  // two engines are ever constructed concurrently.
+  static once_flag curl_once;
+  call_once(curl_once, [](){ curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
 WebTileEngine::~WebTileEngine()
@@ -470,10 +470,15 @@ void WebTileEngine::workerLoop()
       unsigned char* pix = stbi_load_from_memory(&raw[0], (int)raw.size(),
 						  &w, &h, &channels, STBI_rgb_alpha);
       if(pix) {
-	tile.width  = w;
-	tile.height = h;
-	tile.rgba.assign(pix, pix + (w*h*4));
-	tile.ok = true;
+	// Slippy-map tiles are 256x256. Bound the dimensions before the
+	// w*h*4 sizing so an unexpected (or hostile) oversized response
+	// can't overflow the int product into a negative length.
+	if((w > 0) && (h > 0) && (w <= 1024) && (h <= 1024)) {
+	  tile.width  = w;
+	  tile.height = h;
+	  tile.rgba.assign(pix, pix + (w*h*4));
+	  tile.ok = true;
+	}
 	stbi_image_free(pix);
       }
     }
