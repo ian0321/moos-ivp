@@ -124,6 +124,9 @@ MarineViewer::MarineViewer(int x, int y, int w, int h, const char *l)
 
   m_web_map_on = false;
 
+  // On by default; a mission or the BackView menu can turn it off.
+  m_geo_settings.setParam("scale_viewable", "true");
+
   m_verbose = false;
 
   m_curr_back_img_ix = 0;
@@ -1047,6 +1050,95 @@ void MarineViewer::toggleWebMapProvider()
 
   m_tile_engine.setProvider(next);
   m_tile_engine.resetTiles();
+}
+
+// ----------------------------------------------------------
+// Procedure: drawScaleBar()
+//   Purpose: Draw a Leaflet-style scale bar in the lower-right corner
+//            showing a "nice" round distance (1/2/5 x 10^k meters) that
+//            fits within a target on-screen width. Drawn in screen
+//            space so it stays fixed while the view pans and zooms.
+
+void MarineViewer::drawScaleBar()
+{
+  if(!m_geo_settings.viewable("scale_viewable", true))
+    return;
+
+  // View pixels per meter, using the same local-grid scale everything
+  // else is drawn in.
+  double pix_per_mtr = m_back_img.get_pix_per_mtr_x() * m_zoom;
+  if(pix_per_mtr <= 0)
+    return;
+
+  // Meters that would fill the target pixel width, rounded DOWN to the
+  // nearest 1/2/5 x 10^k so the label is always a clean number.
+  double target_px = 120.0;
+  double raw_mtrs  = target_px / pix_per_mtr;
+  if(raw_mtrs <= 0)
+    return;
+
+  double mag  = pow(10.0, floor(log10(raw_mtrs)));
+  double norm = raw_mtrs / mag;
+  double nice = 1;
+  if(norm >= 5)      nice = 5;
+  else if(norm >= 2) nice = 2;
+
+  double bar_mtrs = nice * mag;
+  double bar_px   = bar_mtrs * pix_per_mtr;
+
+  string label;
+  if(bar_mtrs >= 1000)
+    label = doubleToStringX(bar_mtrs / 1000.0) + " km";
+  else
+    label = doubleToStringX(bar_mtrs) + " m";
+
+  // Screen-space overlay: identity modelview, ortho over the window.
+  glMatrixMode(GL_PROJECTION);
+  glPushMatrix();
+  glLoadIdentity();
+  glOrtho(0, w(), 0, h(), -1, 1);
+  glMatrixMode(GL_MODELVIEW);
+  glPushMatrix();
+  glLoadIdentity();
+  glDisable(GL_TEXTURE_2D);
+
+  double pad     = 16;   // margin from window edges
+  double bar_y   = 22;   // bar height above the bottom edge
+  double x_right = w() - pad;
+  double x_left  = x_right - bar_px;
+  double tick    = 6;    // end-tick height
+
+  // Translucent backdrop so the bar reads over both bright imagery and
+  // the flat grey fallback.
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glColor4f(0, 0, 0, 0.45);
+  glBegin(GL_QUADS);
+  glVertex2f(x_left - 8,  bar_y - 8);
+  glVertex2f(x_right + 8, bar_y - 8);
+  glVertex2f(x_right + 8, bar_y + 24);
+  glVertex2f(x_left - 8,  bar_y + 24);
+  glEnd();
+  glDisable(GL_BLEND);
+
+  // The bar itself: baseline with an upward tick at each end.
+  glColor3f(1, 1, 1);
+  glLineWidth(2.0);
+  glBegin(GL_LINE_STRIP);
+  glVertex2f(x_left,  bar_y + tick);
+  glVertex2f(x_left,  bar_y);
+  glVertex2f(x_right, bar_y);
+  glVertex2f(x_right, bar_y + tick);
+  glEnd();
+  glLineWidth(1.0);
+
+  ColorPack white("white");
+  drawTextX(x_left, bar_y + 8, label, white, 11);
+
+  glPopMatrix();
+  glMatrixMode(GL_PROJECTION);
+  glPopMatrix();
+  glMatrixMode(GL_MODELVIEW);
 }
 
 // ----------------------------------------------------------

@@ -67,6 +67,10 @@ Fl_Menu_Item MarineGUI::menu_[] = {
  {"tiff_viewable=false",   0, (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)181, FL_MENU_RADIO},
  {"    Toggle Tiff View",  'b', (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)182, FL_MENU_DIVIDER},
 
+ {"scale_viewable=true",   0, (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)185, FL_MENU_RADIO | FL_MENU_VALUE},
+ {"scale_viewable=false",  0, (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)186, FL_MENU_RADIO},
+ {"    Toggle Scale Bar",  'e', (Fl_Callback*)MarineGUI::cb_SetGeoAttr, (void*)187, FL_MENU_DIVIDER},
+
  {"Toggle BackView Layer (tiff/web)", '`', (Fl_Callback*)MarineGUI::cb_ToggleTiffType, (void*)-1, FL_MENU_DIVIDER},
  {"back_shade lighter", FL_CTRL+'b', (Fl_Callback*)MarineGUI::cb_BackShade,  (void*)+1, 0},
  {"back_shade darker",  FL_ALT +'b', (Fl_Callback*)MarineGUI::cb_BackShade,  (void*)-1, FL_MENU_DIVIDER},
@@ -330,6 +334,7 @@ void MarineGUI::updateRadios()
   setMenuAttrib("GeoAttr/RangePulses", "range_pulse_viewable_all");
 
   setMenuAttrib("BackView", "tiff_viewable");
+  setMenuAttrib("BackView", "scale_viewable");
   setMenuAttrib("BackView", "hash_viewable");
   setMenuAttrib("BackView", "hash_delta");
 }
@@ -539,6 +544,10 @@ inline void MarineGUI::cb_SetGeoAttr_i(int v) {
   if(v==180) m_mviewer->setParam("tiff_viewable", "true");
   else if(v==181) m_mviewer->setParam("tiff_viewable", "false");
   else if(v==182) setMenuAttrib("BackView", "tiff_viewable", "toggle");
+
+  else if(v==185) m_mviewer->setParam("scale_viewable", "true");
+  else if(v==186) m_mviewer->setParam("scale_viewable", "false");
+  else if(v==187) setMenuAttrib("BackView", "scale_viewable", "toggle");
 
   else if(v==150) m_mviewer->setParam("polygon_viewable_all", "on");
   else if(v==151) m_mviewer->setParam("polygon_viewable_all", "off");

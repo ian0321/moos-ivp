@@ -117,6 +117,7 @@ class MarineViewer : public Fl_Gl_Window
 protected:
   void   drawTiff();
   void   drawWebTiles();
+  void   drawScaleBar();
   void   pollWebTiles();
   void   toggleWebMapProvider();
   int    pickTileZoom() const;

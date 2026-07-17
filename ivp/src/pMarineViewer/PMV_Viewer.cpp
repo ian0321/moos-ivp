@@ -209,11 +209,14 @@ void PMV_Viewer::draw()
 	unsigned int trails_length = m_vehi_settings.getTrailsLength();
 	drawTrailPoints(point_list, trails_length);
       }
-      // Next draw the vehicle shapes. If the vehicle index is the 
+      // Next draw the vehicle shapes. If the vehicle index is the
       // one "active", draw it in a different color.
       drawVehicle(vehiname, isactive, vehibody);
     }
   }
+
+  // Screen-space overlay, drawn last so it sits on top of everything.
+  drawScaleBar();
 
   glFlush();
 }
