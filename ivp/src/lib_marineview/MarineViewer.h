@@ -35,6 +35,7 @@
 #include "FL/gl.h"
 #include "FL/fl_draw.H"
 #include "BackImg.h"
+#include "WebTileEngine.h"
 #include "XYGrid.h"
 #include "XYConvexGrid.h"
 #include "XYPolygon.h"
@@ -108,9 +109,27 @@ class MarineViewer : public Fl_Gl_Window
 
   unsigned int getTiffFileCount() const {return(m_tif_files.size());}
   std::string  getTiffFileCurrent() const;
+
+  bool   isWebMapOn() const {return(m_web_map_on);}
   
 protected:
   void   drawTiff();
+  void   drawWebTiles();
+  void   pollWebTiles();
+  int    pickTileZoom() const;
+  double webMapZoomFloor() const;
+  bool   latLonToView(double lat, double lon, double& vx, double& vy);
+
+  // Geodesy behind the USE_UTM build switch, which selects the
+  // coordinate frame the whole app works in. Every other consumer
+  // (ContactLedger, PMV_Viewer's mouse handling, BackImg, OpAreaSpec)
+  // branches on it, so anything drawn in local coords must agree or it
+  // lands offset from the vehicles: ~15m a few hundred meters off the
+  // datum, growing with range.
+  bool   geoLatLonToMeters(double lat, double lon,
+			   double& mtrs_north, double& mtrs_east);
+  bool   geoMetersToLatLon(double mtrs_east, double mtrs_north,
+			   double& lat, double& lon);
   double img2view(char, double) const;
   double view2img(char, double) const;
   double meters2img(char, double, bool verbose=false) const;
@@ -224,6 +243,9 @@ protected:
 
   BackImg   m_back_img;
 
+  bool           m_web_map_on;
+  WebTileEngine  m_tile_engine;
+
   bool      m_verbose;
 
   double    m_extrapolate;
@@ -241,7 +263,6 @@ protected:
   double    m_datum_lat;
   double    m_datum_lon;
   
-  bool      m_texture_init;
   GLuint*   m_textures;
   int       m_texture_set;
 

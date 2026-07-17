@@ -95,6 +95,11 @@ void showExampleConfigAndExit()
   blk("                                                                ");
   blk("  // BackView Options ==========================================");
   blk("  tiff_file            = forrest19.tif                          ");
+  blk("                                                                ");
+  blk("  // BackView Online Map (alternative to tiff_file) ============");
+  blk("  web_map              = false // {true, FALSE}                 ");
+  blk("  web_map_provider     = google_satellite                       ");
+  blk("  web_map_cache_dir    = ~/.moos-ivp-tilecache                  ");
   blk("  set_pan_x            = -90                                    ");
   blk("  set_pan_y            = -280                                   ");
   blk("  zoom                 = 0.65                                   ");

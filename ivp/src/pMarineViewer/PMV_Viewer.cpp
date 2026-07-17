@@ -68,7 +68,10 @@ PMV_Viewer::PMV_Viewer(int x, int y, int w, int h, const char *l)
   m_curr_time      = 0;
   m_draw_count     = 0;
   m_last_draw_time = 0;
-  
+  // draw() only assigns this after its config-complete early return, but
+  // getElapsed() is read by the appcast report, which can be built first.
+  m_elapsed        = 0;
+
   m_centric_view   = "";
   m_centric_view_sticky = true;
   m_reference_point     = "datum";
@@ -122,7 +125,12 @@ void PMV_Viewer::draw()
 
   m_last_draw_time = m_curr_time;
 
-  if(m_geo_settings.viewable("hash_viewable"))
+  // The hash grid is sized off the background image's extents. In
+  // web-map mode that is only a synthetic box around the datum, so the
+  // grid would cover a small patch in the middle of the view rather
+  // than the whole thing. Leave it off until it can be driven off the
+  // visible area instead of the background image.
+  if(!isWebMapOn() && m_geo_settings.viewable("hash_viewable"))
     drawFastHash();
 
   vector<string> vnames = m_geoshapes_map.getVehiNames();

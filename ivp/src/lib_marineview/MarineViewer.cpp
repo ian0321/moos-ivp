@@ -62,6 +62,35 @@
 
 using namespace std;
 
+namespace {
+  // Slippy-map zoom levels we are willing to request. Levels past ~19
+  // have no imagery; very low levels are whole continents.
+  const int k_web_zoom_min = 2;
+  const int k_web_zoom_max = 19;
+
+  // How many levels to search upward for an already-cached coarser tile
+  // to stand in for one that has not arrived yet.
+  const int k_web_zoom_fallback = 5;
+
+  // How far from the datum the web map is allowed to reach, per axis.
+  // MOOS local-grid coords are a flat-earth approximation anchored at
+  // the datum and cannot describe the whole globe. The stock geodesy
+  // takes asin(north/earth_radius), which goes out of domain past
+  // roughly 4700km east / 6400km north; LocalGrid2LatLong() detects the
+  // resulting NaN and fails, so the map just stops drawing and the view
+  // goes flat grey. Well before that the projection stretches badly
+  // enough to be a lie anyway. This cap keeps the view inside the
+  // faithful range while staying far larger than any marine op area
+  // (1000km across).
+  const double k_web_max_view_mtrs = 500000;
+
+  // Ceiling on how many decoded tiles are kept as GL textures at once.
+  // A full window needs well under 100, so this leaves room for the
+  // coarser levels used as stand-ins plus recent panning history, at
+  // 256KB per tile (~64MB).
+  const unsigned int k_web_max_ready_tiles = 256;
+}
+
 MarineViewer::MarineViewer(int x, int y, int w, int h, const char *l)
   : Fl_Gl_Window(x,y,w,h,l)
 {
@@ -85,12 +114,16 @@ MarineViewer::MarineViewer(int x, int y, int w, int h, const char *l)
   //m_back_img_b_on = false;
   //m_back_img_mod  = false;
 
+  m_datum_lat = 0;
+  m_datum_lon = 0;
   m_geodesy_initialized = false;
 
   m_main_window  = 0;
 
   m_textures_init = false;
-  
+
+  m_web_map_on = false;
+
   m_verbose = false;
 
   m_curr_back_img_ix = 0;
@@ -252,6 +285,24 @@ bool MarineViewer::setParam(string param, string value)
       handled = true;
     }
   }
+  else if(p=="web_map") {
+    if(isBoolean(value)) {
+      // Note the engine is deliberately not started here: its worker
+      // threads read the provider and cache dir, and those may still be
+      // set by later config lines. pollWebTiles() starts it on the
+      // first frame, by which time config is settled.
+      m_web_map_on = (tolower(value) == "true");
+      handled = true;
+    }
+  }
+  else if(p=="web_map_provider") {
+    m_tile_engine.setProvider(value);
+    handled = true;
+  }
+  else if(p=="web_map_cache_dir") {
+    m_tile_engine.setCacheDir(value);
+    handled = true;
+  }
   else if(p=="geodesy_init")
     handled = initGeodesy(v);
   else if(p=="zoom") {
@@ -317,8 +368,8 @@ bool MarineViewer::handleNoTiff()
   double lon_east  = 0;
   double lon_west  = 0; 
 
-  bool ok1 = m_geodesy.LocalGrid2LatLong(400, 100, lat_north, lon_east);
-  bool ok2 = m_geodesy.LocalGrid2LatLong(-100, -400, lat_south, lon_west);
+  bool ok1 = geoMetersToLatLon(400, 100, lat_north, lon_east);
+  bool ok2 = geoMetersToLatLon(-100, -400, lat_south, lon_west);
 
   if(!ok1 || !ok2)
     return(false);
@@ -416,9 +467,16 @@ bool MarineViewer::applyTiffFiles()
     return(false);
 
   unsigned int cnt = m_tif_files.size();
-  
+
   m_back_imgs = vector<BackImg>(cnt);
-  
+
+  // Size the array to the number of images actually configured. It is
+  // allocated with room for one in the constructor, but a mission can
+  // name several (tiff_file may be repeated, and tiff_file_b adds
+  // another), and glGenTextures() below writes one id per image.
+  delete [] m_textures;
+  m_textures = new GLuint[cnt];
+
   glEnable(GL_TEXTURE_2D);
   glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
   glGenTextures(cnt, m_textures);
@@ -576,9 +634,11 @@ void MarineViewer::clearBackground()
 
 void MarineViewer::draw()
 {
-  if(!m_textures_init)
+  if(m_web_map_on)
+    pollWebTiles();
+  else if(!m_textures_init)
     applyTiffFiles();
-  
+
   autoZoom();
   clearBackground();
   
@@ -606,11 +666,344 @@ void MarineViewer::draw()
   m_y_origin = -shape_height/2 + m_yy;
 
   // Draw the background image if the tiff flag is set
-  if(m_geo_settings.viewable("tiff_viewable"))
-    drawTiff();
+  if(m_geo_settings.viewable("tiff_viewable")) {
+    if(m_web_map_on)
+      drawWebTiles();
+    else
+      drawTiff();
+  }
 
   if(m_main_window == 0)
     m_main_window  = Fl_Window::current();
+}
+
+// ----------------------------------------------------------
+// Procedure: pollWebTiles()
+//   Purpose: Called once per frame while in web-map mode. Lazily
+//            establishes a synthetic, very large "fake tiff" boundary
+//            (the same mechanism handleNoTiff() uses) so that the rest
+//            of the drawing pipeline - which is all calibrated off of
+//            m_back_img - keeps working unmodified. Then drains any
+//            tiles the background download/decode threads finished
+//            and uploads them as GL textures (must happen on this,
+//            the GUI/GL thread).
+
+void MarineViewer::pollWebTiles()
+{
+  if(!m_tile_engine.isRunning())
+    m_tile_engine.start();
+
+  if(!m_textures_init) {
+    if(m_geodesy_initialized) {
+      // BackImg::readTiffInfoEmpty() hardcodes a 1000x1000 pixel synthetic
+      // image; sizing this box at 500m in each direction from the datum
+      // (1000m across) yields a 1 pixel == 1 meter baseline at m_zoom==1,
+      // matching the scale of the stock Default.tif. This box is only
+      // ever used to calibrate the meters<->pixels ratio (nothing clips
+      // panning/zooming to it), so its size doesn't limit how far the
+      // user can look around.
+      double lat_n=0, lat_s=0, lon_e=0, lon_w=0;
+      bool ok1 = geoMetersToLatLon( 500,  500, lat_n, lon_e);
+      bool ok2 = geoMetersToLatLon(-500, -500, lat_s, lon_w);
+      if(ok1 && ok2)
+	m_textures_init = m_back_img.readTiffInfoEmpty(lat_n, lat_s, lon_e, lon_w);
+    }
+  }
+
+  // Enforced here, once per frame, rather than at the places that set
+  // m_zoom: the mouse wheel, the BackView menu, the zoom config param
+  // and a MOOS PMV_ZOOM poke all write it, and they should all stop at
+  // the same floor.
+  double zoom_floor = webMapZoomFloor();
+  if(zoom_floor > 0)
+    m_zoom = vclip_min(m_zoom, zoom_floor);
+
+  vector<WebTileEngine::DecodedTile> done = m_tile_engine.drainCompleted();
+  for(unsigned int i=0; i<done.size(); i++) {
+    const WebTileEngine::DecodedTile& t = done[i];
+    if(!t.ok || t.rgba.empty()) {
+      m_tile_engine.markFailed(t.z, t.x, t.y);
+      continue;
+    }
+    GLuint tex_id = 0;
+    glGenTextures(1, &tex_id);
+    glBindTexture(GL_TEXTURE_2D, tex_id);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t.width, t.height, 0,
+		 GL_RGBA, GL_UNSIGNED_BYTE, &t.rgba[0]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    m_tile_engine.markTextureReady(t.z, t.x, t.y, tex_id);
+  }
+
+  // Bound the texture memory. Panning and zooming keeps minting tiles
+  // that will never be looked at again, and each one pins a 256x256
+  // RGBA texture. The engine holds no GL context of its own, so it
+  // reports which ids it dropped and they get deleted here.
+  vector<unsigned int> dead_tex_ids;
+  dead_tex_ids = m_tile_engine.evictStaleTextures(k_web_max_ready_tiles);
+  for(unsigned int i=0; i<dead_tex_ids.size(); i++) {
+    GLuint tex_id = dead_tex_ids[i];
+    glDeleteTextures(1, &tex_id);
+  }
+}
+
+// ----------------------------------------------------------
+// Procedure: webMapZoomFloor()
+//   Purpose: The smallest m_zoom (ie most zoomed out) that still keeps
+//            the view inside k_web_max_view_mtrs of the datum, so the
+//            user cannot zoom out into the range where local-grid
+//            coords stop being trustworthy. Returns 0 when there is
+//            nothing to measure against yet.
+
+double MarineViewer::webMapZoomFloor() const
+{
+  double pix_per_mtr_x = m_back_img.get_pix_per_mtr_x();
+  double pix_per_mtr_y = m_back_img.get_pix_per_mtr_y();
+  if((pix_per_mtr_x <= 0) || (pix_per_mtr_y <= 0))
+    return(0);
+
+  // Half the window has to fit within the cap on both axes; whichever
+  // axis needs the most zoom to satisfy that is the binding one.
+  double floor_x = (w()/2.0) / (pix_per_mtr_x * k_web_max_view_mtrs);
+  double floor_y = (h()/2.0) / (pix_per_mtr_y * k_web_max_view_mtrs);
+
+  return((floor_x > floor_y) ? floor_x : floor_y);
+}
+
+// ----------------------------------------------------------
+// Procedure: pickTileZoom()
+//   Purpose: Pick the slippy-map zoom level whose native ground
+//            resolution most closely matches the viewer's current
+//            effective meters-per-pixel, so tiles look right-sized
+//            regardless of how far the user has zoomed/panned.
+
+int MarineViewer::pickTileZoom() const
+{
+  double pix_per_mtr = m_back_img.get_pix_per_mtr_x() * m_zoom;
+  if(pix_per_mtr <= 0)
+    return(k_web_zoom_min);
+  double want_mtrs_per_pix = 1.0 / pix_per_mtr;
+
+  // metersPerPixel() is (constant * cos(lat)) / 2^z, so the zoom level
+  // matching a wanted resolution is one log2 away. Rounding in log space
+  // (rather than comparing raw meters-per-pixel) keeps the choice
+  // unbiased: each level differs from its neighbors by a factor of 2.
+  double mtrs_per_pix_at_z0 = WebTileEngine::metersPerPixel(m_datum_lat, 0);
+  if(mtrs_per_pix_at_z0 <= 0)
+    return(k_web_zoom_min);
+
+  int zoom = (int)(floor(log2(mtrs_per_pix_at_z0 / want_mtrs_per_pix) + 0.5));
+
+  if(zoom < k_web_zoom_min)
+    zoom = k_web_zoom_min;
+  if(zoom > k_web_zoom_max)
+    zoom = k_web_zoom_max;
+  return(zoom);
+}
+
+// ----------------------------------------------------------
+// Procedure: geoLatLonToMeters() / geoMetersToLatLon()
+//   Purpose: Honor the USE_UTM build switch in one place. UTM and the
+//            local grid disagree by ~15m only a few hundred meters from
+//            the datum, so picking the wrong one puts the background
+//            map out of register with everything drawn on it.
+
+bool MarineViewer::geoLatLonToMeters(double lat, double lon,
+				     double& mtrs_north, double& mtrs_east)
+{
+#ifdef USE_UTM
+  return(m_geodesy.LatLong2LocalUTM(lat, lon, mtrs_north, mtrs_east));
+#else
+  return(m_geodesy.LatLong2LocalGrid(lat, lon, mtrs_north, mtrs_east));
+#endif
+}
+
+bool MarineViewer::geoMetersToLatLon(double mtrs_east, double mtrs_north,
+				     double& lat, double& lon)
+{
+#ifdef USE_UTM
+  return(m_geodesy.UTM2LatLong(mtrs_east, mtrs_north, lat, lon));
+#else
+  return(m_geodesy.LocalGrid2LatLong(mtrs_east, mtrs_north, lat, lon));
+#endif
+}
+
+// ----------------------------------------------------------
+// Procedure: latLonToView()
+//   Purpose: Project a lat/lon to view coordinates, relative to the
+//            center of the window (ie ready to hand to glVertex2f after
+//            the drawing code has translated to w()/2, h()/2).
+
+bool MarineViewer::latLonToView(double lat, double lon, double& vx, double& vy)
+{
+  double mtrs_north = 0;
+  double mtrs_east  = 0;
+  if(!geoLatLonToMeters(lat, lon, mtrs_north, mtrs_east))
+    return(false);
+
+  vx = img2view('x', meters2img('x', mtrs_east))  - w()/2.0;
+  vy = img2view('y', meters2img('y', mtrs_north)) - h()/2.0;
+  return(true);
+}
+
+// ----------------------------------------------------------
+// Procedure: drawWebTiles()
+//   Purpose: Figures out which slippy-map tiles cover the currently
+//            visible viewport, kicks off background fetches for any
+//            that aren't known yet, and draws whichever ones have
+//            finished downloading. A tile with nothing to draw at all
+//            is simply skipped, letting the flat gray clearBackground()
+//            fill show through as the fallback.
+
+void MarineViewer::drawWebTiles()
+{
+  if(!m_textures_init || !m_geodesy_initialized)
+    return;
+
+  // Screen-space viewport corners -> img-fraction -> local meters.
+  double img_x0 = view2img('x', 0);
+  double img_x1 = view2img('x', w());
+  double img_y0 = view2img('y', 0);
+  double img_y1 = view2img('y', h());
+
+  double mtrs_x0 = img2meters('x', img_x0);
+  double mtrs_x1 = img2meters('x', img_x1);
+  double mtrs_y0 = img2meters('y', img_y0);
+  double mtrs_y1 = img2meters('y', img_y1);
+
+  // The zoom floor keeps a datum-centered view inside the cap, but the
+  // view can also be panned off the datum, so bound it here too and
+  // keep the geodesy in-domain rather than leaning on it to reject the
+  // input (whether it does depends on which MOOSGeodesy is in the tree).
+  mtrs_x0 = vclip(mtrs_x0, -k_web_max_view_mtrs, k_web_max_view_mtrs);
+  mtrs_x1 = vclip(mtrs_x1, -k_web_max_view_mtrs, k_web_max_view_mtrs);
+  mtrs_y0 = vclip(mtrs_y0, -k_web_max_view_mtrs, k_web_max_view_mtrs);
+  mtrs_y1 = vclip(mtrs_y1, -k_web_max_view_mtrs, k_web_max_view_mtrs);
+
+  double lat_a=0, lon_a=0, lat_b=0, lon_b=0;
+  bool ok1 = geoMetersToLatLon(mtrs_x0, mtrs_y0, lat_a, lon_a);
+  bool ok2 = geoMetersToLatLon(mtrs_x1, mtrs_y1, lat_b, lon_b);
+  if(!ok1 || !ok2)
+    return;
+
+  double lat_n = (lat_a > lat_b) ? lat_a : lat_b;
+  double lat_s = (lat_a < lat_b) ? lat_a : lat_b;
+  double lon_w = (lon_a < lon_b) ? lon_a : lon_b;
+  double lon_e = (lon_a > lon_b) ? lon_a : lon_b;
+
+  int zoom = pickTileZoom();
+
+  double tx0, ty0, tx1, ty1;
+  WebTileEngine::lonLatToTileXY(lat_n, lon_w, zoom, tx0, ty0);
+  WebTileEngine::lonLatToTileXY(lat_s, lon_e, zoom, tx1, ty1);
+
+  double tx_lo = (tx0 < tx1) ? tx0 : tx1;
+  double tx_hi = (tx0 > tx1) ? tx0 : tx1;
+  double ty_lo = (ty0 < ty1) ? ty0 : ty1;
+  double ty_hi = (ty0 > ty1) ? ty0 : ty1;
+
+  int n_tiles = (int)pow(2.0, zoom);
+  int x_min = (int)floor(tx_lo) - 1;
+  int x_max = (int)ceil (tx_hi) + 1;
+  int y_min = (int)floor(ty_lo) - 1;
+  int y_max = (int)ceil (ty_hi) + 1;
+  if(x_min < 0) x_min = 0;
+  if(y_min < 0) y_min = 0;
+  if(x_max >= n_tiles) x_max = n_tiles-1;
+  if(y_max >= n_tiles) y_max = n_tiles-1;
+
+  // Safety net: an unexpected geodesy/zoom result shouldn't be able to
+  // flood the download queue with an unbounded number of tile requests.
+  if(((x_max - x_min) > 40) || ((y_max - y_min) > 40))
+    return;
+
+  glMatrixMode(GL_MODELVIEW);
+  glPushMatrix();
+  glLoadIdentity();
+  glTranslatef(w()/2, h()/2, 0);
+  glEnable(GL_TEXTURE_2D);
+
+  // Take the texture as-is rather than modulating it by the current
+  // glColor, which is left over from whatever was drawn last (vehicles,
+  // labels, hash marks) and would tint the map. The tiff path gets this
+  // from applyTiffFiles(), which web-map mode never runs.
+  glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+
+  for(int tx=x_min; tx<=x_max; tx++) {
+    for(int ty=y_min; ty<=y_max; ty++) {
+      m_tile_engine.touchTile(zoom, tx, ty);
+
+      // Sub-rectangle of the texture to draw. It is the whole texture
+      // when this tile itself has arrived, or the matching quadrant of
+      // an already-cached coarser tile while we wait for it.
+      double s_west=0, s_east=1, t_north=0, t_south=1;
+      unsigned int tex_id = 0;
+
+      if(m_tile_engine.getState(zoom, tx, ty) == WebTileEngine::READY)
+	tex_id = m_tile_engine.getTexture(zoom, tx, ty);
+      else {
+	for(int back=1; (back<=k_web_zoom_fallback) && ((zoom-back) >= 0); back++) {
+	  int anc_zoom = zoom - back;
+	  int anc_tx   = tx >> back;
+	  int anc_ty   = ty >> back;
+	  if(m_tile_engine.getState(anc_zoom, anc_tx, anc_ty) != WebTileEngine::READY)
+	    continue;
+	  tex_id = m_tile_engine.getTexture(anc_zoom, anc_tx, anc_ty);
+	  int span = 1 << back;
+	  int off_x = tx - (anc_tx << back);
+	  int off_y = ty - (anc_ty << back);
+	  s_west  = (double)(off_x)   / (double)(span);
+	  s_east  = (double)(off_x+1) / (double)(span);
+	  t_north = (double)(off_y)   / (double)(span);
+	  t_south = (double)(off_y+1) / (double)(span);
+	  break;
+	}
+      }
+      if(tex_id == 0)
+	continue;
+
+      double t_lat_n, t_lat_s, t_lon_w, t_lon_e;
+      WebTileEngine::tileBounds(tx, ty, zoom, t_lat_n, t_lat_s, t_lon_w, t_lon_e);
+
+      // All four corners get projected separately. A tile is not a
+      // rectangle in local-grid coords: LatLong2LocalGrid() scales the
+      // east coord by cos(lat), so a tile's west and east edges land at
+      // different scales depending on the latitude they are measured at,
+      // making the tile a trapezoid. Deriving the quad from just two
+      // opposite corners would take the west edge from the north corner
+      // and the east edge from the south corner, which leaves gaps
+      // between neighbors that widen with the tile's latitude span.
+      // Projecting each corner keeps shared edges identical, so
+      // neighbors stay flush at every zoom level.
+      double nw_vx, nw_vy, ne_vx, ne_vy, sw_vx, sw_vy, se_vx, se_vy;
+      if(!latLonToView(t_lat_n, t_lon_w, nw_vx, nw_vy))
+	continue;
+      if(!latLonToView(t_lat_n, t_lon_e, ne_vx, ne_vy))
+	continue;
+      if(!latLonToView(t_lat_s, t_lon_w, sw_vx, sw_vy))
+	continue;
+      if(!latLonToView(t_lat_s, t_lon_e, se_vx, se_vy))
+	continue;
+
+      // stb_image decodes with row 0 at the top of the image, and
+      // glTexImage2D treats the first row as t=0, so t=0 is the tile's
+      // north edge. (BackImg's drawTiff() maps t=0 to the south edge
+      // instead: libtiff hands back a bottom-up raster.)
+      glBindTexture(GL_TEXTURE_2D, tex_id);
+      glBegin(GL_QUADS);
+      glTexCoord2f(s_west, t_south); glVertex2f(sw_vx, sw_vy);
+      glTexCoord2f(s_west, t_north); glVertex2f(nw_vx, nw_vy);
+      glTexCoord2f(s_east, t_north); glVertex2f(ne_vx, ne_vy);
+      glTexCoord2f(s_east, t_south); glVertex2f(se_vx, se_vy);
+      glEnd();
+    }
+  }
+
+  glDisable(GL_TEXTURE_2D);
+  glPopMatrix();
+  glFlush();
 }
 
 // ----------------------------------------------------------
@@ -2343,7 +2736,7 @@ void MarineViewer::drawSeglr(const XYSeglr& seglr)
 
   //----------------------------------------------------------------
   // Draw the vector
-  double *vpoints = new double[8];
+  double vpoints[8];
 
   //double pix_per_mtr_x = m_back_img.get_pix_per_mtr_x();
   //double pix_per_mtr_y = m_back_img.get_pix_per_mtr_y();

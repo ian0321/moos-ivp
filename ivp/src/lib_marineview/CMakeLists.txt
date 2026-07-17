@@ -5,6 +5,8 @@
 
 SET(SRC
   BackImg.cpp
+  WebTileEngine.cpp
+  stb_image_impl.cpp
   MarineGUI.cpp
   MarineVehiGUI.cpp
   MarineViewer.cpp
@@ -30,6 +32,9 @@ SET(CMAKE_CXX_FLAGS "-DDATA_DIRX=${ESCAPED_DATA_DIRX} ${CMAKE_CXX_FLAGS}")
 SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-cast-function-type ")
 
 ADD_LIBRARY(marineview ${SRC})
+
+INCLUDE_DIRECTORIES(${CURL_INCLUDE_DIRS})
+TARGET_LINK_LIBRARIES(marineview ${CURL_LIBRARIES})
 
 # http://developer.apple.com/qa/qa2007/qa1567.html
 IF (${APPLE})

@@ -177,10 +177,13 @@ bool PMV_MOOSApp::OnStartUp()
   Notify("PMARINEVIEWER_PID", getpid());
 
   // look for datum latitude, longitude global variables
-  double lat, lon;
+  // Seeded: GetValue() leaves these untouched when the mission omits
+  // them, and they are read below regardless of whether it succeeded.
+  double lat = 0;
+  double lon = 0;
   bool ok1 = m_MissionReader.GetValue("LatOrigin", lat);
   bool ok2 = m_MissionReader.GetValue("LongOrigin", lon);
-  if(!ok1 || !ok2) 
+  if(!ok1 || !ok2)
     reportConfigWarning("Lat or Lon Origin not set in *.moos file");
 
   m_region_info += "lat_datum=" + doubleToStringX(lat,6);
@@ -926,6 +929,12 @@ void PMV_MOOSApp::handleStartUp(const MOOS_event & e) {
       handled = m_gui->mviewer->setParam(param, value);
     else if(param == "tiff_file_b")
       handled = m_gui->mviewer->setParam(param, value);
+    else if(param == "web_map")
+      handled = m_gui->mviewer->setParam(param, value);
+    else if(param == "web_map_provider")
+      handled = m_gui->mviewer->setParam(param, value);
+    else if(param == "web_map_cache_dir")
+      handled = m_gui->mviewer->setParam(param, value);
     else if(param == "node_report_variable") {
       if(!strContainsWhite(value)) {
 	m_node_report_vars.push_back(value);
@@ -971,8 +980,10 @@ void PMV_MOOSApp::handleStartUp(const MOOS_event & e) {
       reportUnhandledConfigWarning(orig);
   }
 
-  // If no images were specified, use the default images.
-  if(m_gui->mviewer->getTiffFileCount() == 0)
+  // If no images were specified, use the default images. Skip this in
+  // web-map mode, where the background comes from downloaded tiles
+  // instead of a local tiff.
+  if((m_gui->mviewer->getTiffFileCount() == 0) && !m_gui->mviewer->isWebMapOn())
     m_gui->mviewer->setParam("tiff_file", "Default.tif");
 
   bool changed = m_realm_repo->checkStartCluster();
