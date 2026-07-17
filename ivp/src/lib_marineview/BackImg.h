@@ -40,7 +40,7 @@ public:
 
   bool locateTiffAndInfoFiles(std::string filename);
   
-  void setVerbose(bool bval=true)           {m_verbose=false;}
+  void setVerbose(bool bval=true)           {m_verbose=bval;}
   
   unsigned char* get_img_data() const       {return(m_img_data);}
   unsigned int   get_img_pix_width() const  {return(m_img_pix_width);}

@@ -68,6 +68,17 @@ message("MOOSGeodesy_INCLUDE_DIRS:" ${MOOSGeodesy_INCLUDE_DIRS})
 message("MOOSGeodesy_LIBRARY_PATH:" ${MOOSGeodesy_LIBRARY_PATH})
 message("+++++++++++++++++++++++++++++++++++++++++")
 
+#=====================================================================
+# Part 3b: FINDING CURL (used by lib_marineview's WebTileEngine to
+#          download online map tiles for pMarineViewer's web-map mode)
+#=====================================================================
+find_package(CURL REQUIRED)
+
+message("+++++++++++++++++++++++++++++++++++++++++")
+message("CURL_INCLUDE_DIRS:" ${CURL_INCLUDE_DIRS})
+message("CURL_LIBRARIES:   " ${CURL_LIBRARIES})
+message("+++++++++++++++++++++++++++++++++++++++++")
+
 #=============================================================================
 # Part 4: Set defaults and expose user build options GUI, MinRobot, UTM
 #=============================================================================

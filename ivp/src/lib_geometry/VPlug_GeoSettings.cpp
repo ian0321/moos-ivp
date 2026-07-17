@@ -118,6 +118,7 @@ bool VPlug_GeoSettings::setParam(string param, string value)
      (param == "datum_viewable")           ||
      (param == "hash_viewable")            ||
      (param == "tiff_viewable")            ||
+     (param == "scale_viewable")           ||
      (param == "range_pulse_viewable_all") ||
      (param == "comms_pulse_viewable_all") ||
      (param == "node_pulse_viewable_all"))
@@ -487,6 +488,7 @@ string VPlug_GeoSettings::strvalue(string attr)
      (attr == "datum_viewable")           ||
      (attr == "hash_viewable")            ||
      (attr == "tiff_viewable")            ||
+     (attr == "scale_viewable")           ||
      (attr == "drop_point_viewable_all")  ||
      (attr == "marker_viewable_all")      ||
      (attr == "marker_viewable_labels")   ||

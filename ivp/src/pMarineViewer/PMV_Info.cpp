@@ -95,6 +95,13 @@ void showExampleConfigAndExit()
   blk("                                                                ");
   blk("  // BackView Options ==========================================");
   blk("  tiff_file            = forrest19.tif                          ");
+  blk("                                                                ");
+  blk("  // BackView Online Map (alternative to tiff_file) ============");
+  blk("  web_map              = false // {true, FALSE}                 ");
+  blk("  web_map_provider     = google_satellite // or google_roadmap  ");
+  blk("  web_map_cache_dir    = ~/.moos-ivp-tilecache                  ");
+  blk("  //   backtick (`) toggles satellite <-> street at runtime     ");
+  blk("  scale_viewable       = true  // {TRUE, false} scale bar       ");
   blk("  set_pan_x            = -90                                    ");
   blk("  set_pan_y            = -280                                   ");
   blk("  zoom                 = 0.65                                   ");

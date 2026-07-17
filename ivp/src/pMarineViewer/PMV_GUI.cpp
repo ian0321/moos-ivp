@@ -1485,7 +1485,16 @@ inline void PMV_GUI::cb_SelectAppCastNode_i()
     m_brw_nodes->select(ix,1);
   }
 
+  // Clamp to the last node. updateAppCastNodes() appends a trailing
+  // blank line for scrollbar cosmetics, and clicking that line is a
+  // click on a real browser line - not a click "below the list" that
+  // the ix==0 case above catches - so ix can be one past the nodes.
   unsigned int node_ix = ix - 3;
+  if(node_ix >= nodes.size()) {
+    node_ix = nodes.size() - 1;
+    m_brw_nodes->select(node_ix + 3, 1);
+  }
+
   m_repo->setCurrentNode(nodes[node_ix]);
   updateAppCastNodes();
   updateAppCastProcs(true);
