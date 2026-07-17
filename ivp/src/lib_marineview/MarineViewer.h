@@ -118,6 +118,7 @@ protected:
   void   drawTiff();
   void   drawWebTiles();
   void   pollWebTiles();
+  void   toggleWebMapProvider();
   int    pickTileZoom() const;
   double webMapZoomFloor() const;
   bool   latLonToView(double lat, double lon, double& vx, double& vy);

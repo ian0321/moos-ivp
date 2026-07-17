@@ -29,9 +29,25 @@ public:
   WebTileEngine();
   ~WebTileEngine();
 
-  // Must be set before start(); the worker threads read them.
-  void setCacheDir(std::string dir)  {m_cache_dir = dir;}
-  void setProvider(std::string prov) {m_provider  = prov;}
+  // Must be set before start(); the worker threads read them. Both are
+  // guarded by m_tiles_mutex because setProvider() may also be called at
+  // runtime (the web-map layer toggle) while workers are reading it.
+  void        setCacheDir(std::string dir);
+  void        setProvider(std::string prov);
+  std::string getProvider();
+
+  // Drop every known tile and bump the generation, so a provider switch
+  // re-fetches the whole view for the new layer instead of showing the
+  // old layer's cached textures. The GL textures the dropped tiles held
+  // are handed back via takeOrphanTextures() (deletion must happen on
+  // the GL thread, which this class has no access to).
+  void resetTiles();
+  std::vector<unsigned int> takeOrphanTextures();
+
+  // Monotonic counter bumped by resetTiles(). A DecodedTile carries the
+  // generation it was fetched under; the GUI drops any whose generation
+  // no longer matches (a tile that was in flight across a layer switch).
+  unsigned long generation();
 
   void start(unsigned int num_workers=4);
   void stop();
@@ -54,6 +70,7 @@ public:
     bool ok;
     int  width;
     int  height;
+    unsigned long gen;   // engine generation this tile was fetched under
     std::vector<unsigned char> rgba;
   };
   // Drains up to max_items decoded tiles that finished since the last
@@ -93,9 +110,10 @@ private:
   };
 
   void workerLoop();
-  bool fetchTileBytes(const TileKey& key, std::vector<unsigned char>& bytes);
-  std::string cachePath(const TileKey& key) const;
-  std::string tileURL(const TileKey& key) const;
+  bool fetchTileBytes(const TileKey& key, const std::string& provider,
+		      std::vector<unsigned char>& bytes);
+  std::string cachePath(const TileKey& key, const std::string& provider) const;
+  std::string tileURL(const TileKey& key, const std::string& provider) const;
 
 private:
   std::string m_provider;
@@ -104,6 +122,8 @@ private:
   std::mutex                    m_tiles_mutex;
   std::map<TileKey, TileRecord> m_tiles;
   unsigned long                 m_touch_clock;
+  unsigned long                 m_generation;   // bumped on resetTiles()
+  std::vector<unsigned int>     m_orphan_tex;    // tex ids awaiting GL-thread delete
 
   std::mutex                m_queue_mutex;
   std::condition_variable   m_queue_cv;

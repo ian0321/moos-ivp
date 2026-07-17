@@ -88,6 +88,7 @@ WebTileEngine::WebTileEngine()
   m_cache_dir = (home ? string(home) : string(".")) + "/.moos-ivp-tilecache";
   m_running = false;
   m_touch_clock = 0;
+  m_generation = 0;
 
   static bool curl_inited = false;
   if(!curl_inited) {
@@ -99,6 +100,81 @@ WebTileEngine::WebTileEngine()
 WebTileEngine::~WebTileEngine()
 {
   stop();
+}
+
+//---------------------------------------------------------
+// Procedure: setCacheDir() / setProvider() / getProvider()
+//   Note: Guarded because setProvider() is called at runtime (the
+//         web-map layer toggle) while worker threads read m_provider.
+
+void WebTileEngine::setCacheDir(string dir)
+{
+  lock_guard<mutex> lock(m_tiles_mutex);
+  m_cache_dir = dir;
+}
+
+void WebTileEngine::setProvider(string prov)
+{
+  lock_guard<mutex> lock(m_tiles_mutex);
+  m_provider = prov;
+}
+
+string WebTileEngine::getProvider()
+{
+  lock_guard<mutex> lock(m_tiles_mutex);
+  return(m_provider);
+}
+
+//---------------------------------------------------------
+// Procedure: generation()
+
+unsigned long WebTileEngine::generation()
+{
+  lock_guard<mutex> lock(m_tiles_mutex);
+  return(m_generation);
+}
+
+//---------------------------------------------------------
+// Procedure: resetTiles()
+//   Purpose: Forget every tile and bump the generation so the whole
+//            view re-fetches for a newly selected layer. The GL
+//            textures the dropped tiles held are stashed for the GUI
+//            thread to delete (see takeOrphanTextures()); a worker that
+//            was mid-fetch across this reset will deliver a tile tagged
+//            with the old generation, which the GUI then discards.
+
+void WebTileEngine::resetTiles()
+{
+  {
+    lock_guard<mutex> lock(m_tiles_mutex);
+    map<TileKey, TileRecord>::iterator p;
+    for(p=m_tiles.begin(); p!=m_tiles.end(); ++p) {
+      if((p->second.state == READY) && (p->second.gl_tex_id != 0))
+	m_orphan_tex.push_back(p->second.gl_tex_id);
+    }
+    m_tiles.clear();
+    m_generation++;
+  }
+  {
+    lock_guard<mutex> lock(m_queue_mutex);
+    m_queue.clear();
+    m_enqueued.clear();
+  }
+  {
+    lock_guard<mutex> lock(m_completed_mutex);
+    m_completed.clear();
+  }
+}
+
+//---------------------------------------------------------
+// Procedure: takeOrphanTextures()
+
+vector<unsigned int> WebTileEngine::takeOrphanTextures()
+{
+  lock_guard<mutex> lock(m_tiles_mutex);
+  vector<unsigned int> out;
+  out.swap(m_orphan_tex);
+  return(out);
 }
 
 //---------------------------------------------------------
@@ -271,23 +347,28 @@ vector<unsigned int> WebTileEngine::evictStaleTextures(unsigned int max_ready)
 //---------------------------------------------------------
 // Procedure: cachePath() / tileURL()
 
-string WebTileEngine::cachePath(const TileKey& key) const
+string WebTileEngine::cachePath(const TileKey& key, const string& provider) const
 {
   ostringstream ss;
-  ss << m_cache_dir << "/" << m_provider << "/" << key.z
+  ss << m_cache_dir << "/" << provider << "/" << key.z
      << "/" << key.x << "/" << key.y << ".jpg";
   return(ss.str());
 }
 
-string WebTileEngine::tileURL(const TileKey& key) const
+string WebTileEngine::tileURL(const TileKey& key, const string& provider) const
 {
-  // Only provider implemented so far. Google's unofficial "mt" tile
-  // endpoint (same x/y/z scheme as standard OSM slippy-map tiles).
-  // Rotate across the four sub-domains just to spread load a bit.
+  // Google's unofficial "mt" tile endpoint (same x/y/z scheme as the
+  // standard OSM slippy-map tiles). The lyrs= code selects the layer:
+  // 's' = satellite imagery, 'm' = roadmap/street. Rotate across the
+  // four sub-domains just to spread load a bit.
+  string lyrs = "s";
+  if(provider == "google_roadmap")
+    lyrs = "m";
+
   int host_ix = ((key.x + key.y) % 4 + 4) % 4;
   ostringstream ss;
-  ss << "https://mt" << host_ix << ".google.com/vt/lyrs=s&x=" << key.x
-     << "&y=" << key.y << "&z=" << key.z;
+  ss << "https://mt" << host_ix << ".google.com/vt/lyrs=" << lyrs
+     << "&x=" << key.x << "&y=" << key.y << "&z=" << key.z;
   return(ss.str());
 }
 
@@ -296,9 +377,10 @@ string WebTileEngine::tileURL(const TileKey& key) const
 //   Purpose: Returns raw (still-encoded) image bytes for a tile,
 //            preferring an on-disk cache hit over the network.
 
-bool WebTileEngine::fetchTileBytes(const TileKey& key, vector<unsigned char>& bytes)
+bool WebTileEngine::fetchTileBytes(const TileKey& key, const string& provider,
+				   vector<unsigned char>& bytes)
 {
-  string cache_file = cachePath(key);
+  string cache_file = cachePath(key, provider);
 
   ifstream cached(cache_file.c_str(), ios::binary);
   if(cached.good()) {
@@ -316,7 +398,7 @@ bool WebTileEngine::fetchTileBytes(const TileKey& key, vector<unsigned char>& by
   if(!curl)
     return(false);
 
-  string url = tileURL(key);
+  string url = tileURL(key, provider);
   bytes.clear();
 
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -362,6 +444,17 @@ void WebTileEngine::workerLoop()
       m_enqueued.erase(key);
     }
 
+    // Snapshot the provider and generation together, so the URL fetched
+    // and the generation the result is tagged with always agree even if
+    // the layer is toggled while this job is being picked up.
+    unsigned long gen;
+    string provider;
+    {
+      lock_guard<mutex> lock(m_tiles_mutex);
+      gen      = m_generation;
+      provider = m_provider;
+    }
+
     DecodedTile tile;
     tile.z = key.z;
     tile.x = key.x;
@@ -369,9 +462,10 @@ void WebTileEngine::workerLoop()
     tile.ok = false;
     tile.width = 0;
     tile.height = 0;
+    tile.gen = gen;
 
     vector<unsigned char> raw;
-    if(fetchTileBytes(key, raw)) {
+    if(fetchTileBytes(key, provider, raw)) {
       int w=0, h=0, channels=0;
       unsigned char* pix = stbi_load_from_memory(&raw[0], (int)raw.size(),
 						  &w, &h, &channels, STBI_rgb_alpha);

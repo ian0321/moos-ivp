@@ -257,17 +257,27 @@ bool MarineViewer::setParam(string param, string value)
   string v = tolower(value);
   
   bool handled = false;
-  if(p == "tiff_type") {  
-    if(value != "toggle") // Only legal value now 
+  if(p == "tiff_type") {
+    if(value != "toggle") // Only legal value now
       return(false);
-    // Increment the current image index
-    m_curr_back_img_ix++;
-    if(m_curr_back_img_ix >= m_back_imgs.size())
-      m_curr_back_img_ix = 0;
-    // Set the current image
-    if(m_textures_init && (m_back_imgs.size() > 0)) {
-      glBindTexture(GL_TEXTURE_2D, m_textures[m_curr_back_img_ix]);    
-      m_back_img.copy(m_back_imgs[m_curr_back_img_ix]);
+    // In web-map mode there are no local tiff images to cycle; instead
+    // this toggles the online layer (satellite <-> street), so the same
+    // backtick key that switches backgrounds in tiff mode also switches
+    // them here.
+    if(m_web_map_on) {
+      toggleWebMapProvider();
+      handled = true;
+    }
+    else {
+      // Increment the current image index
+      m_curr_back_img_ix++;
+      if(m_curr_back_img_ix >= m_back_imgs.size())
+	m_curr_back_img_ix = 0;
+      // Set the current image
+      if(m_textures_init && (m_back_imgs.size() > 0)) {
+	glBindTexture(GL_TEXTURE_2D, m_textures[m_curr_back_img_ix]);
+	m_back_img.copy(m_back_imgs[m_curr_back_img_ix]);
+      }
     }
   }
   else if(p=="tiff_file") {
@@ -718,9 +728,15 @@ void MarineViewer::pollWebTiles()
   if(zoom_floor > 0)
     m_zoom = vclip_min(m_zoom, zoom_floor);
 
+  unsigned long cur_gen = m_tile_engine.generation();
   vector<WebTileEngine::DecodedTile> done = m_tile_engine.drainCompleted();
   for(unsigned int i=0; i<done.size(); i++) {
     const WebTileEngine::DecodedTile& t = done[i];
+    // Drop tiles that were fetched for a layer the user has since toggled
+    // away from. Leaving them unmarked lets touchTile() re-queue the tile
+    // for the current layer on the next frame.
+    if(t.gen != cur_gen)
+      continue;
     if(!t.ok || t.rgba.empty()) {
       m_tile_engine.markFailed(t.z, t.x, t.y);
       continue;
@@ -735,6 +751,14 @@ void MarineViewer::pollWebTiles()
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     m_tile_engine.markTextureReady(t.z, t.x, t.y, tex_id);
+  }
+
+  // Delete textures orphaned by a layer switch (resetTiles cannot touch
+  // GL itself). Done here, in the draw/GL thread, with the context current.
+  vector<unsigned int> orphan_tex_ids = m_tile_engine.takeOrphanTextures();
+  for(unsigned int i=0; i<orphan_tex_ids.size(); i++) {
+    GLuint tex_id = orphan_tex_ids[i];
+    glDeleteTextures(1, &tex_id);
   }
 
   // Bound the texture memory. Panning and zooming keeps minting tiles
@@ -1004,6 +1028,25 @@ void MarineViewer::drawWebTiles()
   glDisable(GL_TEXTURE_2D);
   glPopMatrix();
   glFlush();
+}
+
+// ----------------------------------------------------------
+// Procedure: toggleWebMapProvider()
+//   Purpose: Switch the online layer between satellite and street. The
+//            tiles already on screen belong to the old layer, so drop
+//            them all (resetTiles) and let the next frame re-fetch the
+//            visible area for the new layer. Each layer has its own disk
+//            cache subdir, so switching back is instant once cached.
+
+void MarineViewer::toggleWebMapProvider()
+{
+  string cur  = m_tile_engine.getProvider();
+  string next = "google_satellite";
+  if(cur == "google_satellite")
+    next = "google_roadmap";
+
+  m_tile_engine.setProvider(next);
+  m_tile_engine.resetTiles();
 }
 
 // ----------------------------------------------------------
