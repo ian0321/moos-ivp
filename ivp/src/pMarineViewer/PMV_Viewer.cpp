@@ -293,7 +293,7 @@ bool PMV_Viewer::setParam(string param, string value)
     handled = true;
   }
   else if(param == "cycle_active") {
-    m_ledger.setActiveVName("cycle_active");
+    m_ledger.setActiveVName("CYCLE_ACTIVE");
     handled = true;
   }
   else if(param == "extrap_policy")
@@ -697,8 +697,12 @@ void PMV_Viewer::setWeightedCenterView()
   }
   else if(m_centric_view == "active") {
     string active_vname = m_ledger.getActiveVName();
-    ok1 = m_ledger.getX(active_vname);
-    ok1 = m_ledger.getY(active_vname);
+    if(m_ledger.hasVNameValid(active_vname)) {
+      pos_x = m_ledger.getX(active_vname);
+      pos_y = m_ledger.getY(active_vname);
+      ok1 = true;
+      ok2 = true;
+    }
   }
 
   if(!ok1 || !ok2)
