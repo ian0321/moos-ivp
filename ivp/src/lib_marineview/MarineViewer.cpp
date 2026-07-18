@@ -309,8 +309,15 @@ bool MarineViewer::setParam(string param, string value)
     }
   }
   else if(p=="web_map_provider") {
-    m_tile_engine.setProvider(value);
-    handled = true;
+    // Only the implemented layers are accepted. Rejecting unknown values
+    // (rather than passing them through) avoids caching tiles under a
+    // bogus provider name and the off-by-one backtick toggle that a
+    // never-matching provider string would cause.
+    string prov = tolower(value);
+    if((prov == "google_satellite") || (prov == "google_roadmap")) {
+      m_tile_engine.setProvider(prov);
+      handled = true;
+    }
   }
   else if(p=="web_map_cache_dir") {
     m_tile_engine.setCacheDir(value);
@@ -809,7 +816,9 @@ double MarineViewer::webMapZoomFloor() const
 int MarineViewer::pickTileZoom() const
 {
   double pix_per_mtr = m_back_img.get_pix_per_mtr_x() * m_zoom;
-  if(pix_per_mtr <= 0)
+  // get_pix_per_mtr_x() is 0.0/0.0 = NaN before m_back_img is populated;
+  // the !(>0) form rejects NaN as well as non-positive values.
+  if(!(pix_per_mtr > 0))
     return(k_web_zoom_min);
   double want_mtrs_per_pix = 1.0 / pix_per_mtr;
 
@@ -1065,9 +1074,12 @@ void MarineViewer::drawScaleBar()
     return;
 
   // View pixels per meter, using the same local-grid scale everything
-  // else is drawn in.
+  // else is drawn in. get_pix_per_mtr_x() is 0.0/0.0 = NaN before
+  // m_back_img is populated (web-map mode, pre-geodesy); the !(>0) form
+  // rejects NaN too, which a plain "<= 0" would let through into a
+  // "nan m" label.
   double pix_per_mtr = m_back_img.get_pix_per_mtr_x() * m_zoom;
-  if(pix_per_mtr <= 0)
+  if(!(pix_per_mtr > 0))
     return;
 
   // Meters that would fill the target pixel width, rounded DOWN to the
